@@ -3,8 +3,10 @@ package de.hf.myfinance.securitymetrics.service;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
@@ -61,36 +63,62 @@ public class SecurityMetricsService {
     }
 
     public Mono<SecurityMetrics> validateSecurityMetrics(SecurityMetrics securityMetrics) {
+        return validateSecurityMetrics(securityMetrics, false);
+    }
+
+    public Mono<SecurityMetrics> validateSecurityMetrics(SecurityMetrics securityMetrics, boolean isImport) {
         return loadInstrument(securityMetrics)
-                .flatMap(this::loadSecurityMetrics)
-                .flatMap(existingMetrics -> {
-                    var updatedSecurityMetrics = existingMetrics;
-                    // new securityMetrics have no valid
-                    if (securityMetrics.getFiscalEndDate() == null) {
+                .flatMap(validatedInput -> {
+                    if (validatedInput.getFiscalEndDate() == null) {
                         return auditService.handleMonoError(
-                                "No valid fiscalEndDate for instrument:" + existingMetrics.getDescription(),
+                                "No valid fiscalEndDate for instrument:" + validatedInput.getDescription(),
                                 AUDIT_MSG_TYPE, MFMsgKey.ILLEGAL_ARGUMENTS).cast(SecurityMetrics.class);
                     }
-                    if (existingMetrics.getFiscalEndDate() != null
-                            && existingMetrics.getFiscalEndDate().isAfter(securityMetrics.getFiscalEndDate())) {
+                    if (validatedInput.getCurrencyKey() == null || validatedInput.getCurrencyKey().isEmpty()) {
                         return auditService.handleMonoError(
-                                "fiscalEndDate is to old for instrument:" + existingMetrics.getDescription(),
+                                "CurrencyKey is not allowed to be empty:" + validatedInput.getDescription(),
                                 AUDIT_MSG_TYPE, MFMsgKey.ILLEGAL_ARGUMENTS).cast(SecurityMetrics.class);
                     }
-                    // the existing metrics are out of date
-                    if (existingMetrics.getFiscalEndDate() != null
-                            && existingMetrics.getFiscalEndDate().isBefore(securityMetrics.getFiscalEndDate())) {
-                        updatedSecurityMetrics = initSecurityMetrics(existingMetrics);
-                    }
-                    if (securityMetrics.getCurrencyKey() == null || securityMetrics.getCurrencyKey().isEmpty()) {
-                        return auditService.handleMonoError(
-                                "CurrencyKey is not allowed to be empty:" + existingMetrics.getDescription(),
-                                AUDIT_MSG_TYPE, MFMsgKey.ILLEGAL_ARGUMENTS).cast(SecurityMetrics.class);
-                    }
-                    if (!securityMetrics.getCurrencyKey().equals(existingMetrics.getCurrencyKey())) {
-                        updatedSecurityMetrics = initSecurityMetrics(existingMetrics);
-                    }
-                    return Mono.just(updateBaseValues(updatedSecurityMetrics, securityMetrics));
+                    return loadSecurityMetrics(validatedInput.getBusinesskey())
+                            .map(Optional::of)
+                            .defaultIfEmpty(Optional.empty())
+                            .flatMap(existingOpt -> {
+                                if (existingOpt.isEmpty()) {
+                                    return Mono.just(updateBaseValues(initSecurityMetrics(validatedInput), validatedInput, isImport));
+                                }
+                                SecurityMetrics existing = existingOpt.get();
+                                boolean hasExistingDate = existing.getFiscalEndDate() != null;
+                                if (isImport && hasExistingDate
+                                        && !validatedInput.getFiscalEndDate().isAfter(existing.getFiscalEndDate())) {
+                                    auditService.saveMessage(
+                                            "Skipping imported securityMetrics for " + existing.getDescription()
+                                                    + ": imported fiscalEndDate " + validatedInput.getFiscalEndDate()
+                                                    + " is not newer than existing " + existing.getFiscalEndDate(),
+                                            Severity.INFO, AUDIT_MSG_TYPE);
+                                    return Mono.empty();
+                                }
+                                if (!isImport && hasExistingDate
+                                        && existing.getFiscalEndDate().isAfter(validatedInput.getFiscalEndDate())) {
+                                    return auditService.handleMonoError(
+                                            "fiscalEndDate is to old for instrument:" + existing.getDescription(),
+                                            AUDIT_MSG_TYPE, MFMsgKey.ILLEGAL_ARGUMENTS).cast(SecurityMetrics.class);
+                                }
+                                SecurityMetrics target = existing;
+                                boolean isNewerDate = hasExistingDate
+                                        && existing.getFiscalEndDate().isBefore(validatedInput.getFiscalEndDate());
+                                boolean isCurrencyChanged = !validatedInput.getCurrencyKey().equals(existing.getCurrencyKey());
+                                if (isNewerDate || isCurrencyChanged) {
+                                    target = initSecurityMetrics(existing);
+                                    target.setFiscalEndDate(validatedInput.getFiscalEndDate());
+                                    target.setCurrencyKey(validatedInput.getCurrencyKey());
+                                    if (isImport && !isCurrencyChanged) {
+                                        target.setHistoricalNetIncome(copyMap(existing.getHistoricalNetIncome()));
+                                        target.setHistoricalRevenue(copyMap(existing.getHistoricalRevenue()));
+                                        target.setHistoricalFreeCashflow(copyMap(existing.getHistoricalFreeCashflow()));
+                                    }
+                                }
+                                return Mono.just(updateBaseValues(target, validatedInput, isImport));
+                            });
                 })
                 .flatMap(this::loadPriceAndCurrency)
                 .flatMap(this::setCurrencyCode)
@@ -200,9 +228,11 @@ public class SecurityMetricsService {
     }
 
     private SecurityMetrics updateBaseValues(SecurityMetrics updatedSecurityMetrics,
-            SecurityMetrics newSecurityMetrics) {
+            SecurityMetrics newSecurityMetrics, boolean isImport) {
         updatedSecurityMetrics.setLastUpdateTs(LocalDateTime.now());
-        updatedSecurityMetrics.setLastManualReviewTs(newSecurityMetrics.getLastManualReviewTs());
+        if (newSecurityMetrics.getLastManualReviewTs() != null) {
+            updatedSecurityMetrics.setLastManualReviewTs(newSecurityMetrics.getLastManualReviewTs());
+        }
         if (newSecurityMetrics.getCapitalExpenditures() != null) {
             updatedSecurityMetrics.setCapitalExpenditures(newSecurityMetrics.getCapitalExpenditures());
         }
@@ -269,15 +299,31 @@ public class SecurityMetricsService {
         if (newSecurityMetrics.getOperatingIncomeLastYear() != null) {
             updatedSecurityMetrics.setOperatingIncomeLastYear(newSecurityMetrics.getOperatingIncomeLastYear());
         }
-        updatedSecurityMetrics.setHistoricalNetIncome(updateMap(updatedSecurityMetrics.getHistoricalNetIncome(),
-                newSecurityMetrics.getHistoricalNetIncome()));
-        updatedSecurityMetrics.setHistoricalRevenue(
-                updateMap(updatedSecurityMetrics.getHistoricalRevenue(), newSecurityMetrics.getHistoricalRevenue()));
-        updatedSecurityMetrics.setHistoricalFreeCashflow(updateMap(updatedSecurityMetrics.getHistoricalFreeCashflow(),
-                newSecurityMetrics.getHistoricalFreeCashflow()));
+        if (isImport) {
+            updatedSecurityMetrics.setHistoricalNetIncome(updateMap(updatedSecurityMetrics.getHistoricalNetIncome(),
+                    newSecurityMetrics.getHistoricalNetIncome()));
+            updatedSecurityMetrics.setHistoricalRevenue(
+                    updateMap(updatedSecurityMetrics.getHistoricalRevenue(), newSecurityMetrics.getHistoricalRevenue()));
+            updatedSecurityMetrics.setHistoricalFreeCashflow(updateMap(updatedSecurityMetrics.getHistoricalFreeCashflow(),
+                    newSecurityMetrics.getHistoricalFreeCashflow()));
+        } else {
+            if (newSecurityMetrics.getHistoricalNetIncome() != null) {
+                updatedSecurityMetrics.setHistoricalNetIncome(new HashMap<>(newSecurityMetrics.getHistoricalNetIncome()));
+            }
+            if (newSecurityMetrics.getHistoricalRevenue() != null) {
+                updatedSecurityMetrics.setHistoricalRevenue(new HashMap<>(newSecurityMetrics.getHistoricalRevenue()));
+            }
+            if (newSecurityMetrics.getHistoricalFreeCashflow() != null) {
+                updatedSecurityMetrics.setHistoricalFreeCashflow(new HashMap<>(newSecurityMetrics.getHistoricalFreeCashflow()));
+            }
+        }
 
         setStaticSecurityMetrics(updatedSecurityMetrics, newSecurityMetrics);
         return updatedSecurityMetrics;
+    }
+
+    private Map<Integer, Double> copyMap(Map<Integer, Double> src) {
+        return src == null ? null : new HashMap<>(src);
     }
 
     private Map<Integer, Double> updateMap(Map<Integer, Double> oldMap, Map<Integer, Double> newMap) {

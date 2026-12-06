@@ -14,12 +14,16 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import static org.springframework.boot.test.context.SpringBootTest.WebEnvironment.RANDOM_PORT;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
+import de.hf.myfinance.restmodel.AdditionalProperties;
 import de.hf.myfinance.restmodel.EndOfDayPrice;
 import de.hf.myfinance.restmodel.Instrument;
 import de.hf.myfinance.securitymetrics.persistence.DataReader;
@@ -359,5 +363,199 @@ public class SecurityMetricsServiceTest extends EventProcessorTestBase{
 
         var result = securityMetricsService.recalcSecurityMetrics("test").block();
         assertEquals(20, result.getIntrinsicValue(), 0.001);
+    }
+
+    private Instrument equity(String businesskey) {
+        Instrument instrument = new Instrument();
+        instrument.setBusinesskey(businesskey);
+        instrument.setInstrumentType(InstrumentType.EQUITY);
+        instrument.setDescription("Test Equity");
+        return instrument;
+    }
+
+    private Instrument currency(String businesskey, String code) {
+        Instrument c = new Instrument();
+        c.setBusinesskey(businesskey);
+        c.setInstrumentType(InstrumentType.CURRENCY);
+        c.setDescription(code);
+        c.setAdditionalProperties(Map.of(AdditionalProperties.CURRENCYCODE, code));
+        return c;
+    }
+
+    @Test
+    void validateImportedSecurityMetrics_equalFiscalEndDate_isSkipped() {
+        LocalDate reportDate = LocalDate.of(2025, 6, 30);
+        var existing = new SecurityMetrics();
+        existing.setBusinesskey("eq1");
+        existing.setCurrencyKey("USD");
+        existing.setFiscalEndDate(reportDate);
+        existing.setRevenue(1000.0);
+
+        var imported = new SecurityMetrics();
+        imported.setBusinesskey("eq1");
+        imported.setCurrencyKey("USD");
+        imported.setFiscalEndDate(reportDate);
+        imported.setRevenue(1200.0);
+
+        Mockito.when(reader.findInstrumentByBusinesskey("eq1")).thenReturn(Mono.just(equity("eq1")));
+        Mockito.when(reader.findSecurityMetricsByBusinesskey("eq1")).thenReturn(Mono.just(existing));
+
+        SecurityMetrics result = securityMetricsService.validateSecurityMetrics(imported, true).block();
+
+        assertNull(result);
+        assertEquals(0, getMessages("securityMetricsApproved-out-0").size());
+    }
+
+    @Test
+    void validateImportedSecurityMetrics_olderFiscalEndDate_isSkipped() {
+        var existing = new SecurityMetrics();
+        existing.setBusinesskey("eq1");
+        existing.setCurrencyKey("USD");
+        existing.setFiscalEndDate(LocalDate.of(2025, 6, 30));
+
+        var imported = new SecurityMetrics();
+        imported.setBusinesskey("eq1");
+        imported.setCurrencyKey("USD");
+        imported.setFiscalEndDate(LocalDate.of(2024, 12, 31));
+
+        Mockito.when(reader.findInstrumentByBusinesskey("eq1")).thenReturn(Mono.just(equity("eq1")));
+        Mockito.when(reader.findSecurityMetricsByBusinesskey("eq1")).thenReturn(Mono.just(existing));
+
+        SecurityMetrics result = securityMetricsService.validateSecurityMetrics(imported, true).block();
+
+        assertNull(result);
+        assertEquals(0, getMessages("securityMetricsApproved-out-0").size());
+    }
+
+    @Test
+    void validateImportedSecurityMetrics_newerDateSameCurrency_resetsFinancialsAndPreservesStaticFields() {
+        LocalDateTime manualReviewTs = LocalDateTime.of(2025, 1, 15, 10, 0);
+        var existing = new SecurityMetrics();
+        existing.setBusinesskey("eq1");
+        existing.setCurrencyKey("USD");
+        existing.setFiscalEndDate(LocalDate.of(2024, 12, 31));
+        existing.setRevenue(1000.0);
+        existing.setTotalAssets(5000.0); // old period financial -> cleared on newer report
+        existing.setComment("manual note"); // static config -> preserved
+        existing.setLastManualReviewTs(manualReviewTs); // must not be cleared by import
+        existing.setHistoricalFreeCashflow(new HashMap<>(Map.of(2019, 50.0, 2024, 90.0)));
+
+        var imported = new SecurityMetrics();
+        imported.setBusinesskey("eq1");
+        imported.setCurrencyKey("USD");
+        imported.setFiscalEndDate(LocalDate.of(2025, 6, 30));
+        imported.setRevenue(1200.0);
+        imported.setHistoricalFreeCashflow(new HashMap<>(Map.of(2024, 95.0, 2025, 110.0)));
+
+        Mockito.when(reader.findInstrumentByBusinesskey("eq1")).thenReturn(Mono.just(equity("eq1")));
+        Mockito.when(reader.findSecurityMetricsByBusinesskey("eq1")).thenReturn(Mono.just(existing));
+        Mockito.when(reader.findPriceByBusinesskey("eq1")).thenReturn(Mono.just(new EndOfDayPrice(100.0, "USD")));
+        Mockito.when(reader.findInstrumentByBusinesskey("USD")).thenReturn(Mono.just(currency("USD", "USD")));
+
+        SecurityMetrics result = securityMetricsService.validateSecurityMetrics(imported, true).block();
+
+        assertNotNull(result);
+        assertEquals(LocalDate.of(2025, 6, 30), result.getFiscalEndDate());
+        assertEquals("USD", result.getCurrencyKey());
+        assertEquals(1200.0, result.getRevenue());
+        assertNull(result.getTotalAssets());
+        assertEquals("manual note", result.getComment());
+        assertEquals(manualReviewTs, result.getLastManualReviewTs());
+        // Historical map merged: 2019 kept, 2024 updated, 2025 added
+        assertEquals(Map.of(2019, 50.0, 2024, 95.0, 2025, 110.0), result.getHistoricalFreeCashflow());
+        assertEquals(1, getMessages("securityMetricsApproved-out-0").size());
+    }
+
+    @Test
+    void validateImportedSecurityMetrics_newerDateDifferentCurrency_resetsFinancialsAndPreservesStaticFields() {
+        LocalDateTime manualReviewTs = LocalDateTime.of(2025, 1, 15, 10, 0);
+        var existing = new SecurityMetrics();
+        existing.setBusinesskey("eq1");
+        existing.setCurrencyKey("EUR");
+        existing.setFiscalEndDate(LocalDate.of(2024, 12, 31));
+        existing.setRevenue(1000.0);
+        existing.setTotalAssets(5000.0); // old period financial -> cleared
+        existing.setComment("old note"); // static config -> preserved
+        existing.setAvgMarktcapFreeCashflowRatio(15.0); // static config -> preserved
+        existing.setLastManualReviewTs(manualReviewTs);
+        existing.setHistoricalFreeCashflow(new HashMap<>(Map.of(2019, 50.0))); // old currency -> must be discarded
+
+        var imported = new SecurityMetrics();
+        imported.setBusinesskey("eq1");
+        imported.setCurrencyKey("USD");
+        imported.setFiscalEndDate(LocalDate.of(2025, 6, 30));
+        imported.setRevenue(1300.0);
+        imported.setHistoricalFreeCashflow(new HashMap<>(Map.of(2025, 120.0)));
+
+        Mockito.when(reader.findInstrumentByBusinesskey("eq1")).thenReturn(Mono.just(equity("eq1")));
+        Mockito.when(reader.findSecurityMetricsByBusinesskey("eq1")).thenReturn(Mono.just(existing));
+        Mockito.when(reader.findPriceByBusinesskey("eq1")).thenReturn(Mono.just(new EndOfDayPrice(100.0, "USD")));
+        Mockito.when(reader.findInstrumentByBusinesskey("USD")).thenReturn(Mono.just(currency("USD", "USD")));
+
+        SecurityMetrics result = securityMetricsService.validateSecurityMetrics(imported, true).block();
+
+        assertNotNull(result);
+        assertEquals(LocalDate.of(2025, 6, 30), result.getFiscalEndDate());
+        assertEquals("USD", result.getCurrencyKey());
+        assertEquals("USD", result.getCurrencyCode());
+        assertEquals(1300.0, result.getRevenue());
+        assertNull(result.getTotalAssets());
+        assertEquals("old note", result.getComment());
+        assertEquals(15.0, result.getAvgMarktcapFreeCashflowRatio());
+        assertEquals(manualReviewTs, result.getLastManualReviewTs());
+        // Old EUR year 2019 discarded, only new USD year 2025 present
+        assertEquals(Map.of(2025, 120.0), result.getHistoricalFreeCashflow());
+        assertEquals(1, getMessages("securityMetricsApproved-out-0").size());
+    }
+
+    @Test
+    void validateSecurityMetrics_manualSave_replacesHistoricalMapsToAllowDeletingYears() {
+        var existing = new SecurityMetrics();
+        existing.setBusinesskey("eq1");
+        existing.setCurrencyKey("USD");
+        existing.setFiscalEndDate(LocalDate.of(2025, 6, 30));
+        existing.setHistoricalFreeCashflow(new HashMap<>(Map.of(2019, 50.0, 2024, 90.0)));
+        existing.setHistoricalRevenue(new HashMap<>(Map.of(2019, 500.0, 2024, 900.0)));
+
+        var manualUpdate = new SecurityMetrics();
+        manualUpdate.setBusinesskey("eq1");
+        manualUpdate.setCurrencyKey("USD");
+        manualUpdate.setFiscalEndDate(LocalDate.of(2025, 6, 30));
+        // User deleted 2019 from both maps in the UI
+        manualUpdate.setHistoricalFreeCashflow(new HashMap<>(Map.of(2024, 90.0)));
+        manualUpdate.setHistoricalRevenue(new HashMap<>());
+
+        Mockito.when(reader.findInstrumentByBusinesskey("eq1")).thenReturn(Mono.just(equity("eq1")));
+        Mockito.when(reader.findSecurityMetricsByBusinesskey("eq1")).thenReturn(Mono.just(existing));
+        Mockito.when(reader.findPriceByBusinesskey("eq1")).thenReturn(Mono.just(new EndOfDayPrice(100.0, "USD")));
+        Mockito.when(reader.findInstrumentByBusinesskey("USD")).thenReturn(Mono.just(currency("USD", "USD")));
+
+        SecurityMetrics result = securityMetricsService.validateSecurityMetrics(manualUpdate).block();
+
+        assertNotNull(result);
+        assertEquals(Map.of(2024, 90.0), result.getHistoricalFreeCashflow());
+        assertEquals(Map.of(), result.getHistoricalRevenue());
+    }
+
+    @Test
+    void validateImportedSecurityMetrics_noExistingRecord_createsFresh() {
+        var imported = new SecurityMetrics();
+        imported.setBusinesskey("eq1");
+        imported.setCurrencyKey("USD");
+        imported.setFiscalEndDate(LocalDate.of(2025, 6, 30));
+        imported.setRevenue(1500.0);
+
+        Mockito.when(reader.findInstrumentByBusinesskey("eq1")).thenReturn(Mono.just(equity("eq1")));
+        Mockito.when(reader.findSecurityMetricsByBusinesskey("eq1")).thenReturn(Mono.empty());
+        Mockito.when(reader.findPriceByBusinesskey("eq1")).thenReturn(Mono.just(new EndOfDayPrice(100.0, "USD")));
+        Mockito.when(reader.findInstrumentByBusinesskey("USD")).thenReturn(Mono.just(currency("USD", "USD")));
+
+        SecurityMetrics result = securityMetricsService.validateSecurityMetrics(imported, true).block();
+
+        assertNotNull(result);
+        assertEquals(LocalDate.of(2025, 6, 30), result.getFiscalEndDate());
+        assertEquals("USD", result.getCurrencyKey());
+        assertEquals(1500.0, result.getRevenue());
+        assertEquals(1, getMessages("securityMetricsApproved-out-0").size());
     }
 }

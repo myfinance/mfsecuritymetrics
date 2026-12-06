@@ -27,7 +27,7 @@ public class ValidateImportedSecurityMetricsRequestProcessorConfig {
         return event -> {
             auditService.saveMessage("Process validateSecurityMetricsRequest in SecurityMetricsservice. message created at " + event.getEventCreatedAt(), Severity.DEBUG, AUDIT_MSG_TYPE);
             if (event.getEventType() == Event.Type.CREATE) {
-                securityMetricsService.validateSecurityMetrics(event.getData()).block();
+                securityMetricsService.validateSecurityMetrics(event.getData(), true).block();
             } else {
                 String errorMessage = "Incorrect event type: " + event.getEventType() + ", expected a Create event";
                 auditService.saveMessage(errorMessage, Severity.WARN, AUDIT_MSG_TYPE);
