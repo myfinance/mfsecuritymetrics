@@ -56,6 +56,15 @@ Validating incoming `SecurityMetrics` from automated `mfmarketdata` imports (`se
 - **When** an update arrives with `lastManualReviewTs == null` (e.g., automated import)
 - **Then** any existing `lastManualReviewTs` is preserved (only overwritten when non-null).
 
+### REQ-VAL-07: `netIncome` & `eps` Derivation Order
+- **Given** `sharesOutstanding != null && sharesOutstanding != 0.0` during `calcSecurityMetrics`
+- **When** `netIncome` is provided without `eps` (e.g., automated import from `mfmarketdata`)
+- **Then** `eps` is calculated as `netIncome / sharesOutstanding` before downstream ratio calculations (`pe`, `evPerEarnings`, `lynchScore`, `roa`, `roe`).
+- **When** `eps` is provided without `netIncome` (e.g., manual UI edit in `mffrontend`)
+- **Then** `netIncome` is calculated as `eps * sharesOutstanding` before downstream ratio calculations (`roa`, `roe`).
+- **When** `sharesOutstanding` is `null` or `0.0`
+- **Then** no division by zero occurs (`eps` remains `null` and `pe` is skipped).
+
 ## Verification
 - `SecurityMetricsServiceTest`:
   - `validateImportedSecurityMetrics_equalFiscalEndDate_isSkipped` (`REQ-VAL-02`)
@@ -64,5 +73,8 @@ Validating incoming `SecurityMetrics` from automated `mfmarketdata` imports (`se
   - `validateImportedSecurityMetrics_newerDateDifferentCurrency_resetsFinancialsAndPreservesStaticFields` (`REQ-VAL-03`, `REQ-VAL-06`)
   - `validateImportedSecurityMetrics_noExistingRecord_createsFresh` (`REQ-VAL-04`)
   - `validateSecurityMetrics_manualSave_replacesHistoricalMapsToAllowDeletingYears` (`REQ-VAL-05`, `REQ-VAL-06`)
+  - `validateImportedSecurityMetrics_withNetIncomeAndShares_calculatesEpsAndDownstreamRatios` (`REQ-VAL-07`)
+  - `validateSecurityMetrics_manualEpsUpdate_recalculatesNetIncome` (`REQ-VAL-07`)
+  - `validateImportedSecurityMetrics_zeroSharesOutstanding_doesNotDivideByZero` (`REQ-VAL-07`)
   - `convertCurrencyToEur`, `testConvertCurrency_EURToUSD_returnsConvertedValue` (currency conversion)
   - `testRecalcSecurityMetrics_*` (avg FCF, FCF growth, intrinsic value)

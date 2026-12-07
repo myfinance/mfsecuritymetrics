@@ -558,4 +558,81 @@ public class SecurityMetricsServiceTest extends EventProcessorTestBase{
         assertEquals(1500.0, result.getRevenue());
         assertEquals(1, getMessages("securityMetricsApproved-out-0").size());
     }
+
+    @Test
+    void validateImportedSecurityMetrics_withNetIncomeAndShares_calculatesEpsAndDownstreamRatios() {
+        var imported = new SecurityMetrics();
+        imported.setBusinesskey("eq1");
+        imported.setCurrencyKey("USD");
+        imported.setFiscalEndDate(LocalDate.of(2025, 6, 30));
+        imported.setNetIncome(1000.0);
+        imported.setSharesOutstanding(200.0);
+        imported.setTotalAssets(5000.0);
+        imported.setTotalEquity(2500.0);
+
+        Mockito.when(reader.findInstrumentByBusinesskey("eq1")).thenReturn(Mono.just(equity("eq1")));
+        Mockito.when(reader.findSecurityMetricsByBusinesskey("eq1")).thenReturn(Mono.empty());
+        Mockito.when(reader.findPriceByBusinesskey("eq1")).thenReturn(Mono.just(new EndOfDayPrice(100.0, "USD")));
+        Mockito.when(reader.findInstrumentByBusinesskey("USD")).thenReturn(Mono.just(currency("USD", "USD")));
+
+        SecurityMetrics result = securityMetricsService.validateSecurityMetrics(imported, true).block();
+
+        assertNotNull(result);
+        assertEquals(1000.0, result.getNetIncome(), 0.001);
+        assertEquals(5.0, result.getEps(), 0.001);
+        assertEquals(20.0, result.getPe(), 0.001);
+        assertEquals(20.0, result.getRoa(), 0.001);
+        assertEquals(40.0, result.getRoe(), 0.001);
+    }
+
+    @Test
+    void validateSecurityMetrics_manualEpsUpdate_recalculatesNetIncome() {
+        var existing = new SecurityMetrics();
+        existing.setBusinesskey("eq1");
+        existing.setCurrencyKey("USD");
+        existing.setFiscalEndDate(LocalDate.of(2025, 6, 30));
+        existing.setNetIncome(1000.0);
+        existing.setSharesOutstanding(200.0);
+        existing.setEps(5.0);
+
+        var manualUpdate = new SecurityMetrics();
+        manualUpdate.setBusinesskey("eq1");
+        manualUpdate.setCurrencyKey("USD");
+        manualUpdate.setFiscalEndDate(LocalDate.of(2025, 6, 30));
+        manualUpdate.setEps(6.0);
+
+        Mockito.when(reader.findInstrumentByBusinesskey("eq1")).thenReturn(Mono.just(equity("eq1")));
+        Mockito.when(reader.findSecurityMetricsByBusinesskey("eq1")).thenReturn(Mono.just(existing));
+        Mockito.when(reader.findPriceByBusinesskey("eq1")).thenReturn(Mono.just(new EndOfDayPrice(120.0, "USD")));
+        Mockito.when(reader.findInstrumentByBusinesskey("USD")).thenReturn(Mono.just(currency("USD", "USD")));
+
+        SecurityMetrics result = securityMetricsService.validateSecurityMetrics(manualUpdate).block();
+
+        assertNotNull(result);
+        assertEquals(6.0, result.getEps(), 0.001);
+        assertEquals(1200.0, result.getNetIncome(), 0.001);
+        assertEquals(20.0, result.getPe(), 0.001);
+    }
+
+    @Test
+    void validateImportedSecurityMetrics_zeroSharesOutstanding_doesNotDivideByZero() {
+        var imported = new SecurityMetrics();
+        imported.setBusinesskey("eq1");
+        imported.setCurrencyKey("USD");
+        imported.setFiscalEndDate(LocalDate.of(2025, 6, 30));
+        imported.setNetIncome(1000.0);
+        imported.setSharesOutstanding(0.0);
+
+        Mockito.when(reader.findInstrumentByBusinesskey("eq1")).thenReturn(Mono.just(equity("eq1")));
+        Mockito.when(reader.findSecurityMetricsByBusinesskey("eq1")).thenReturn(Mono.empty());
+        Mockito.when(reader.findPriceByBusinesskey("eq1")).thenReturn(Mono.just(new EndOfDayPrice(100.0, "USD")));
+        Mockito.when(reader.findInstrumentByBusinesskey("USD")).thenReturn(Mono.just(currency("USD", "USD")));
+
+        SecurityMetrics result = securityMetricsService.validateSecurityMetrics(imported, true).block();
+
+        assertNotNull(result);
+        assertEquals(1000.0, result.getNetIncome(), 0.001);
+        assertNull(result.getEps());
+        assertNull(result.getPe());
+    }
 }

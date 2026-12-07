@@ -23,7 +23,7 @@ Reactive Java 17 / Spring Boot 3.1.4 microservice (`port: 30035`, MongoDB: `secu
   - `mflog-out-0` → `logStream`
 
 ## Build & Test
-- **Tests**: 2 test files (17 tests in `SecurityMetricsServiceTest` + `EventProcessorTestBase`) in `src/test/java/de/hf/myfinance/securitymetrics/` (JUnit 5, `@SpringBootTest`, Testcontainers MongoDB, Spring Cloud Stream Test Binder). Requires Docker/OrbStack running.
+- **Tests**: 2 test files (20 tests in `SecurityMetricsServiceTest` + `EventProcessorTestBase`) in `src/test/java/de/hf/myfinance/securitymetrics/` (JUnit 5, `@SpringBootTest`, Testcontainers MongoDB, Spring Cloud Stream Test Binder). Requires Docker/OrbStack running.
 - **Commands**:
   - Test: `mvn clean test` (uses default `~/.m2/settings.xml`; add `-Djacoco=true` for coverage)
   - Image: `jib-maven-plugin` → `holgerfischer/myfinance-mfsecuritymetrics:${project.version}`

@@ -245,8 +245,17 @@ public class SecurityMetricsService {
         if (newSecurityMetrics.getRevenue() != null) {
             updatedSecurityMetrics.setRevenue(newSecurityMetrics.getRevenue());
         }
+        if (newSecurityMetrics.getNetIncome() != null) {
+            updatedSecurityMetrics.setNetIncome(newSecurityMetrics.getNetIncome());
+            if (newSecurityMetrics.getEps() == null) {
+                updatedSecurityMetrics.setEps(null);
+            }
+        }
         if (newSecurityMetrics.getEps() != null) {
             updatedSecurityMetrics.setEps(newSecurityMetrics.getEps());
+            if (newSecurityMetrics.getNetIncome() == null) {
+                updatedSecurityMetrics.setNetIncome(null);
+            }
         }
         if (newSecurityMetrics.getTotalAssets() != null) {
             updatedSecurityMetrics.setTotalAssets(newSecurityMetrics.getTotalAssets());
@@ -342,8 +351,12 @@ public class SecurityMetricsService {
             securityMetrics
                     .setFreeCashflow(securityMetrics.getOperatingCashflow() - securityMetrics.getCapitalExpenditures());
         }
-        if (securityMetrics.getEps() != null && securityMetrics.getSharesOutstanding() != null) {
-            securityMetrics.setNetIncome(securityMetrics.getEps() * securityMetrics.getSharesOutstanding());
+        if (securityMetrics.getSharesOutstanding() != null && securityMetrics.getSharesOutstanding() != 0.0) {
+            if (securityMetrics.getNetIncome() != null && securityMetrics.getEps() == null) {
+                securityMetrics.setEps(securityMetrics.getNetIncome() / securityMetrics.getSharesOutstanding());
+            } else if (securityMetrics.getEps() != null && securityMetrics.getNetIncome() == null) {
+                securityMetrics.setNetIncome(securityMetrics.getEps() * securityMetrics.getSharesOutstanding());
+            }
         }
         securityMetrics.setAvgFreeCashflow5Y(calcAvgFCF(securityMetrics.getHistoricalFreeCashflow()));
         securityMetrics.setAvgFreeCashflowGrowth5Y(calcAvgFcfGrowth(securityMetrics.getHistoricalFreeCashflow()));
@@ -646,7 +659,7 @@ public class SecurityMetricsService {
     }
 
     private SecurityMetrics calcPE(SecurityMetrics securityMetrics, double enterPriceValuePerShare) {
-        if (securityMetrics.getEps() == null || securityMetrics.getPrice() == null) {
+        if (securityMetrics.getEps() == null || securityMetrics.getEps() == 0.0 || securityMetrics.getPrice() == null) {
             return securityMetrics;
         }
         double pe = securityMetrics.getPrice() / securityMetrics.getEps();
